@@ -19,12 +19,15 @@ on:
     tags:
       - "pjsip-build*"
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
     env:
       NDK_VERSION: r28b
-      APP_PLATFORM: android-24   # minSdk модуля chigap
+      APP_PLATFORM: android-24
     steps:
       - name: Install swig
         run: sudo apt-get update && sudo apt-get install -y swig
@@ -36,8 +39,10 @@ jobs:
           echo "ANDROID_NDK_ROOT=$HOME/android-ndk-${NDK_VERSION}" >> "$GITHUB_ENV"
 
       - name: Clone pjproject
+        env:
+          PJSIP_VERSION: ${{ github.event.inputs.pjsip_version || '2.15.1' }}
         run: |
-          git clone --depth 1 --branch "${{ github.event.inputs.pjsip_version || '2.15.1' }}" \
+          git clone --depth 1 --branch "$PJSIP_VERSION" \
             https://github.com/pjsip/pjproject.git "$HOME/pjproject"
           cat > "$HOME/pjproject/pjlib/include/pj/config_site.h" <<'EOF'
           #define PJ_CONFIG_ANDROID 1
@@ -108,7 +113,7 @@ jobs:
           exit $FAIL
 
       - name: Upload jniLibs artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: jniLibs-16kb
           path: out/

@@ -1,0 +1,31 @@
+name: Verify Android release
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  aar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android SDK
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"'
+      - name: Check Maven publication
+        run: |
+          version=local
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then version="$GITHUB_REF_NAME"; fi
+          ./gradlew --no-daemon assembleRelease publishReleasePublicationToMavenLocal -PlibraryVersion="$version" -Dmaven.repo.local="$RUNNER_TEMP/maven"
+          python3 scripts/check_aar.py "$RUNNER_TEMP/maven/com/github/abdusi/rd-sipengine/$version/rd-sipengine-$version.aar"

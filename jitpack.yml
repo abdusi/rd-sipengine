@@ -1,2 +1,4 @@
 jdk:
   - openjdk17
+install:
+  - bash ./gradlew --no-daemon assembleRelease publishReleasePublicationToMavenLocal -PlibraryVersion="$VERSION"

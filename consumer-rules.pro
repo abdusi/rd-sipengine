@@ -1,0 +1,4 @@
+-keep class org.pjsip.** { *; }
+-keep class * extends org.pjsip.pjsua2.Account { *; }
+-keep class * extends org.pjsip.pjsua2.Call { *; }
+-keep class * extends org.pjsip.pjsua2.Endpoint { *; }
