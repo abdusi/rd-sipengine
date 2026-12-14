@@ -1,0 +1,114 @@
+name: Build PJSIP (16 KB aligned)
+
+# Запуск вручную: GitHub -> Actions -> Build PJSIP -> Run workflow.
+# Артефакт jniLibs-16kb содержит libpjsua2.so + libc++_shared.so для всех ABI
+# и java/ — SWIG-обёртки org.pjsip.*, сгенерированные той же сборкой,
+# собранные NDK r28 (LOAD-сегменты выровнены на 16 KB — требование Google Play
+# для target Android 15+).
+
+on:
+  workflow_dispatch:
+    inputs:
+      pjsip_version:
+        description: "Тег pjproject"
+        required: true
+        default: "2.15.1"
+  # запасной способ запуска, если кнопка Run workflow не отображается:
+  # git tag pjsip-build-1 && git push origin pjsip-build-1
+  push:
+    tags:
+      - "pjsip-build*"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      NDK_VERSION: r28b
+      APP_PLATFORM: android-24   # minSdk модуля chigap
+    steps:
+      - name: Install swig
+        run: sudo apt-get update && sudo apt-get install -y swig
+
+      - name: Download NDK ${{ env.NDK_VERSION }}
+        run: |
+          curl -sSLo ndk.zip "https://dl.google.com/android/repository/android-ndk-${NDK_VERSION}-linux.zip"
+          unzip -q ndk.zip -d "$HOME"
+          echo "ANDROID_NDK_ROOT=$HOME/android-ndk-${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Clone pjproject
+        run: |
+          git clone --depth 1 --branch "${{ github.event.inputs.pjsip_version || '2.15.1' }}" \
+            https://github.com/pjsip/pjproject.git "$HOME/pjproject"
+          cat > "$HOME/pjproject/pjlib/include/pj/config_site.h" <<'EOF'
+          #define PJ_CONFIG_ANDROID 1
+          #include <pj/config_site_sample.h>
+          /* MediaCodec API (AMediaCodec_setAsyncNotifyCallback) требует Android 28+,
+             а мы собираем под android-24 — отключаем, аудио идёт встроенными кодеками */
+          #undef PJMEDIA_HAS_ANDROID_MEDIACODEC
+          #define PJMEDIA_HAS_ANDROID_MEDIACODEC 0
+          EOF
+
+      - name: Build all ABIs
+        run: |
+          set -e
+          cd "$HOME/pjproject"
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          for ABI in armeabi-v7a arm64-v8a x86 x86_64; do
+            echo "===== Building $ABI ====="
+            make distclean || true
+            TARGET_ABI=$ABI ./configure-android --use-ndk-cflags
+            make dep && make
+            make -C pjsip-apps/src/swig clean || true
+            make -C pjsip-apps/src/swig java
+            SO="pjsip-apps/src/swig/java/android/pjsua2/src/main/jniLibs/$ABI/libpjsua2.so"
+            mkdir -p "$GITHUB_WORKSPACE/out/$ABI"
+            cp "$SO" "$GITHUB_WORKSPACE/out/$ABI/"
+          done
+
+      # Java-обёртки SWIG обязаны быть из той же сборки, что и libpjsua2.so:
+      # native swig_module_init() при загрузке pjsua2JNI ищет все SwigDirector_*
+      # методы, и при расхождении версий падает NoSuchMethodError (так было в v1.0.2).
+      # Java не зависит от ABI — копируем один раз после цикла.
+      - name: Copy SWIG-generated Java
+        run: |
+          set -e
+          JNI=$(find "$HOME/pjproject/pjsip-apps/src/swig/java" -name pjsua2JNI.java | head -1)
+          [ -n "$JNI" ] || { echo "pjsua2JNI.java not found"; exit 1; }
+          echo "Found: $JNI"
+          grep -q SwigDirector_AudioMediaPort "$JNI"
+          SRC="${JNI%/org/pjsip/pjsua2/pjsua2JNI.java}"
+          mkdir -p "$GITHUB_WORKSPACE/out/java"
+          cp -r "$SRC/org" "$GITHUB_WORKSPACE/out/java/"
+          find "$GITHUB_WORKSPACE/out/java" -name "*.java" | wc -l
+
+      - name: Copy libc++_shared.so from NDK
+        run: |
+          SYSROOT="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib"
+          cp "$SYSROOT/arm-linux-androideabi/libc++_shared.so"  "$GITHUB_WORKSPACE/out/armeabi-v7a/"
+          cp "$SYSROOT/aarch64-linux-android/libc++_shared.so"  "$GITHUB_WORKSPACE/out/arm64-v8a/"
+          cp "$SYSROOT/i686-linux-android/libc++_shared.so"     "$GITHUB_WORKSPACE/out/x86/"
+          cp "$SYSROOT/x86_64-linux-android/libc++_shared.so"   "$GITHUB_WORKSPACE/out/x86_64/"
+
+      - name: Verify 16 KB alignment
+        run: |
+          READELF="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          FAIL=0
+          # 16 KB-страницы бывают только на 64-битных устройствах — Play проверяет
+          # лишь arm64-v8a и x86_64; 32-битные ABI остаются 4 KB, это норма
+          for SO in $(find "$GITHUB_WORKSPACE/out/arm64-v8a" "$GITHUB_WORKSPACE/out/x86_64" -name "*.so"); do
+            ALIGNS=$("$READELF" -l "$SO" | awk '/LOAD/ {print $NF}')
+            for A in $ALIGNS; do
+              if [ $((A)) -lt 16384 ]; then
+                echo "NOT ALIGNED (<16384): $SO ($A)"
+                FAIL=1
+              fi
+            done
+          done
+          [ $FAIL -eq 0 ] && echo "All LOAD segments are 16 KB aligned."
+          exit $FAIL
+
+      - name: Upload jniLibs artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: jniLibs-16kb
+          path: out/
